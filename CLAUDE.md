@@ -16,7 +16,7 @@ There is no application code beyond a single bash script — the "app" is `renew
   3. Checks the existing Secret (if any): if the cert has more than `NUM_DAYS_BEFORE_TO_RENEW` days left (default 30), exits 0 without changes — this makes daily runs safe.
   4. Writes `/root/.secrets/cloudflare.ini`, runs `certbot certonly --dns-cloudflare --preferred-challenges dns-01 --force-renewal`.
   5. Deletes the old Secret and recreates it with the new cert. The Secret contains both lowercase keys (`tls.key`, `tls.crt`, `tls.chain`, `tls.fullchain`) *and* uppercase duplicates (`TLS_PRIVKEY`, `TLS_CERT`, `TLS_CHAIN`, `TLS_FULLCHAIN`) — consumers can depend on either.
-  6. Optional Slack notifications via `SLACK_API_TOKEN` and per-severity channel vars.
+  6. Optional Slack notifications via `SLACK_API_TOKEN` and per-severity channel vars. The success message and the "not due, doing nothing" info message both end with `cert_expiry_summary` — expiration date, whole days until expiration, whole days until renewal.
   7. On failure, `die()` sleeps `DIE_DELAY_SECS` before exiting (defaults to 8 hours in prod config) so the failed pod stays around for log inspection.
 - **`TEST_CERT=yes`** switches certbot to Let's Encrypt staging to avoid hitting prod rate limits while iterating. Prod ConfigMap currently has this set — flip to `no` for a real cert.
 - **`FORCE_RENEWAL=yes`** bypasses the expiration check.

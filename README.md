@@ -77,6 +77,15 @@ messages are sent.
 | `SLACK_USERNAME`        | Display name for the bot. Defaults to `CFLE - Lets Encrypt Certificate Renewer`.     |
 | `SLACK_ICON_EMOJI`      | Emoji icon for the bot (e.g. `:lock:`). Defaults to `:scroll:`.                      |
 
+Both the success message and the "not yet due for renewal" info message carry
+the cert's expiration date, the whole days left until it expires, and the whole
+days left until it is due for renewal (expiration minus
+`NUM_DAYS_BEFORE_TO_RENEW`), for example:
+
+```
+Expires on *Feb 12 04:52:39 2027 GMT* (in 62 days).  Due for renewal in 32 days
+```
+
 ## Secret contents
 
 After a successful run, the target `Secret` contains eight keys — four

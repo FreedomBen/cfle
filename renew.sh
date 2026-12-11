@@ -20,18 +20,16 @@
 
 #set -o nounset  # Uncomment for debugging
 
-# Use `help declare` to get more info about declare options
-declare -r NUM_SECS_IN_MONTH=2592000  # month == 30 days, 60 * 60 * 24 * 30
-
 TLS_CERT=''  # Make TLS_CERT a global
+
+num_days_before_to_renew ()
+{
+  echo "${NUM_DAYS_BEFORE_TO_RENEW:-30}"
+}
 
 num_secs_until_expire ()
 {
-  if [ -n "${NUM_DAYS_BEFORE_TO_RENEW}" ]; then
-    echo "$(( $NUM_DAYS_BEFORE_TO_RENEW * 24 * 60 * 60 ))"
-  else
-    echo "${NUM_SECS_IN_MONTH}"
-  fi
+  echo "$(( $(num_days_before_to_renew) * 24 * 60 * 60 ))"
 }
 
 die ()
@@ -200,6 +198,45 @@ cert_expire_date ()
     | sed -E -e 's/^notAfter=//g'
 }
 
+# Whole days from now until the given date
+days_until ()
+{
+  echo "$(( ( $(date -d "${1}" +%s) - $(date +%s) ) / 86400 ))"
+}
+
+days_label ()
+{
+  if [ "${1}" = "1" ]; then
+    echo "1 day"
+  else
+    echo "${1} days"
+  fi
+}
+
+# Takes a path to a PEM file.  Gives the expiration date plus the days left
+# until expiration and until renewal, formatted for slack
+cert_expiry_summary ()
+{
+  local expire_date days_to_expire days_to_renew renewal
+
+  expire_date="$(cert_expire_date "${1}")"
+  if [ -z "${expire_date}" ]; then
+    echo "Expiration date could not be read from the certificate"
+    return 0
+  fi
+
+  days_to_expire="$(days_until "${expire_date}")"
+  days_to_renew="$(( days_to_expire - $(num_days_before_to_renew) ))"
+
+  if [ "${days_to_renew}" -gt 0 ]; then
+    renewal="Due for renewal in $(days_label "${days_to_renew}")"
+  else
+    renewal="Due for renewal within a day"
+  fi
+
+  echo "Expires on *${expire_date}* (in $(days_label "${days_to_expire}")).  ${renewal}"
+}
+
 will_cert_expire ()
 {
   log "Checking if the cert in the secret is going to expire"
@@ -215,15 +252,15 @@ replace_cert ()
 {
   # We want to replace the cert if it doesn't exist, or if it expires within 30 days
   if does_cert_exist; then
-    log "Secret '${TLS_CERT_SECRET_NAME}' exists.  Checking if it is within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring"
-    slack_debug "Secret '${TLS_CERT_SECRET_NAME}' already contains a certificate.  Checking if expiration is within ${NUM_DAYS_BEFORE_TO_RENEW} of expiring"
+    log "Secret '${TLS_CERT_SECRET_NAME}' exists.  Checking if it is within $(num_days_before_to_renew) days of expiring"
+    slack_debug "Secret '${TLS_CERT_SECRET_NAME}' already contains a certificate.  Checking if expiration is within $(num_days_before_to_renew) of expiring"
     if will_cert_expire; then
-      log "Certificate is within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Proceeding with renewal"
-      slack_debug "Certificate is within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Proceeding with renewal"
+      log "Certificate is within $(num_days_before_to_renew) days of expiring.  Proceeding with renewal"
+      slack_debug "Certificate is within $(num_days_before_to_renew) days of expiring.  Proceeding with renewal"
       return 0
     else
-      log "Certificate is not within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Not proceeding with renewal"
-      slack_debug "Certificate is not within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Not proceeding with renewal"
+      log "Certificate is not within $(num_days_before_to_renew) days of expiring.  Not proceeding with renewal"
+      slack_debug "Certificate is not within $(num_days_before_to_renew) days of expiring.  Not proceeding with renewal"
       return 1
     fi
   else
@@ -271,8 +308,9 @@ if [[ "$FORCE_RENEWAL" =~ [Yy] ]]; then
 else
   log 'Checking for existing certificate'
   if ! replace_cert; then
-    log "Certificate already exists in secret '${TLS_CERT_SECRET_NAME}' and is not within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Doing nothing"
-    slack_info "Certificate already exists in secret '${TLS_CERT_SECRET_NAME}' and is not within ${NUM_DAYS_BEFORE_TO_RENEW} days of expiring.  Doing nothing"
+    not_due_msg="Certificate already exists in secret '${TLS_CERT_SECRET_NAME}' and is not within $(num_days_before_to_renew) days of expiring.  Doing nothing.  $(cert_expiry_summary <(tls_cert | base64 -d))"
+    log "${not_due_msg}"
+    slack_info "${not_due_msg}"
     exit 0
   fi
 fi
@@ -320,10 +358,11 @@ certbot certonly $(test_cert) \
   --domains "${DOMAINS}" \
   --preferred-challenges dns-01
 
-if [ "$?" != "0" ]; then
-  status_code="$?"
+status_code="$?"
+
+if [ "${status_code}" != "0" ]; then
   log 'certbot failed to renew certificates'
-  die '7' "$(certbot_failure_message "$status_code")"
+  die '7' "$(certbot_failure_message "${status_code}")"
 fi
 
 log 'Lets Encrypt DNS-01 challenge finished.  Readying for upload to k8s'
@@ -366,8 +405,9 @@ if [ "$?" != "0" ]; then
   die '9' "$(renewal_failure_message "Error creating k8s secret '${TLS_CERT_SECRET_NAME}'")"
 fi
 
-log "Certificate for ${DOMAINS} updated successfully.  Cert placed in secret '${TLS_CERT_SECRET_NAME}'"
-slack_success "Renewal of TLS certs for ${DOMAINS} succeeded.  Cert placed in secret '${TLS_CERT_SECRET_NAME}'.  Expires on *$(cert_expire_date "fullchain.pem")*"
+expiry_summary="$(cert_expiry_summary "fullchain.pem")"
+log "Certificate for ${DOMAINS} updated successfully.  Cert placed in secret '${TLS_CERT_SECRET_NAME}'.  ${expiry_summary}"
+slack_success "Renewal of TLS certs for ${DOMAINS} succeeded.  Cert placed in secret '${TLS_CERT_SECRET_NAME}'.  ${expiry_summary}"
 
 log "openssl check of the full chain cert:"
 openssl x509 -noout -text -in fullchain.pem
